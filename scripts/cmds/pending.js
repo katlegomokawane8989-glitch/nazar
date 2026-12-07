@@ -1,215 +1,219 @@
 const fs = require("fs-extra");
 const path = require("path");
 
-const DATA_DIR = path.join(__dirname, "pendingData");
-const DATA_FILE = path.join(DATA_DIR, "groups.json");
-const APPROVAL_TIME = 30 * 1000;
+const DB_PATH = path.join(__dirname, "approval.json");
+const SUPPORT_GC = "1496599381339519";
+const OFFICIAL_GC = "1496599381339519";
+const TIMEOUT = 30000;
 
-const pendingGroups = new Map();
-const timers = new Map();
+global.approvalTimers ??= {};
 
-let initialized = false;
-
-async function loadData() {
-await fs.ensureDir(DATA_DIR);
-
-if (!(await fs.pathExists(DATA_FILE))) {
-	await fs.writeJson(DATA_FILE, {});
+function readDB() {
+    if (!fs.existsSync(DB_PATH)) {
+        fs.writeJsonSync(DB_PATH, {
+            approved: [OFFICIAL_GC],
+            pending: {}
+        }, { spaces: 2 });
+    }
+    return fs.readJsonSync(DB_PATH);
 }
 
-return fs.readJson(DATA_FILE);
-
+function saveDB(db) {
+    fs.writeJsonSync(DB_PATH, db, { spaces: 2 });
 }
 
-async function saveGroup(threadID, data) {
-const groups = await loadData();
-groups[threadID] = data;
-await fs.writeJson(DATA_FILE, groups, { spaces: 2 });
+function isAdmin(uid) {
+    const admins = global.GoatBot?.config?.adminBot || [];
+    return admins.map(String).includes(String(uid));
 }
 
-async function removeGroup(threadID) {
-const groups = await loadData();
-delete groups[threadID];
-await fs.writeJson(DATA_FILE, groups, { spaces: 2 });
-}
-
-function isBotAdmin(event, permission) {
-const adminIDs = permission?.adminIDs || [];
-const senderID = String(event.senderID || "");
-
-return adminIDs.some(id => String(id) === senderID);
-
-}
-
-function getAdminIDs(globalGoat) {
-try {
-const admins = globalGoat.config?.adminBot || [];
-return admins.map(id => String(id));
-} catch (_) {
-return [];
-}
+async function getInviteLink(api, tid) {
+    try {
+        const info = await api.getThreadInfo(tid);
+        return info.inviteLink || info.threadInviteLink || null;
+    } catch {
+        return null;
+    }
 }
 
 module.exports = {
-config: {
-name: "pending",
-aliases: ["approve"],
-version: "1.0.0",
-author: "NZR",
-countDown: 3,
-role: 0,
-shortDescription: "Approve groups before the bot can stay",
-longDescription: "Requires approval within 30 seconds after the bot joins a group.",
-category: "system",
-guide: {
-en: "{pn} — list groups awaiting approval\n{pn} approve <number> — approve a group\n{pn} approve <threadID> — approve using a group ID"
-}
-},
+    config: {
+        name: "approval",
+        version: "3.0",
+        author: "NZR",
+        role: 0,
+        countDown: 0,
+        description: {
+            en: "NZR exclusive group protection"
+        },
+        category: "system"
+    },
 
-onStart: async function ({ message, args, event, threadsData, api }) {
-	const adminIDs = getAdminIDs(global.GoatBot || global);
-	const senderID = String(event.senderID || "");
+    onStart: async function ({ api, event }) {
+        const tid = String(event.threadID);
+        const uid = String(event.senderID);
 
-	if (!adminIDs.includes(senderID)) {
-		return message.reply("❌ Only bot admins can use this command.");
-	}
+        if (tid !== SUPPORT_GC) return;
 
-	const groups = await loadData();
-	const entries = Object.entries(groups)
-		.filter(([id]) => pendingGroups.has(id));
+        if (!isAdmin(uid)) {
+            return api.sendMessage(
+                "❌ Only bot administrators can use these commands.",
+                tid
+            );
+        }
 
-	if (args[0]?.toLowerCase() === "approve") {
-		const target = args[1];
+        const match = event.body?.trim().toLowerCase()
+            .match(/^(stay|leave|join)\s+(\d+)$/);
 
-		if (!target) {
-			return message.reply(
-				"Usage: -pending approve <number>\nExample: -pending approve 1"
-			);
-		}
+        if (!match) return;
 
-		const selected = /^\d+$/.test(target) && entries[Number(target) - 1]
-			? entries[Number(target) - 1]
-			: groups[target]
-				? [target, groups[target]]
-				: null;
+        const action = match[1];
+        const number = Number(match[2]);
 
-		if (!selected) {
-			return message.reply("❌ Group not found in the pending list.");
-		}
+        const db = readDB();
+        const pending = Object.entries(db.pending);
+        const selected = pending[number - 1];
 
-		const [threadID, data] = selected;
-		const timer = timers.get(threadID);
+        if (!selected) {
+            return api.sendMessage(
+                "❌ Invalid group number or no pending group found.",
+                tid
+            );
+        }
 
-		if (timer) clearTimeout(timer);
+        const [groupID, info] = selected;
 
-		timers.delete(threadID);
-		pendingGroups.delete(threadID);
-		await removeGroup(threadID);
+        if (action === "join") {
+            const invite = info.invite || await getInviteLink(api, groupID);
 
-		try {
-			const info = await threadsData.get(threadID);
-			const groupName = info?.threadName || data.name || "New Group";
+            if (!invite) {
+                return api.sendMessage(
+                    `❌ Cannot retrieve an invitation link.\n\nGroup: ${info.name}\nTID: ${groupID}`,
+                    tid
+                );
+            }
 
-			await api.sendMessage(
-				`✅ GROUP APPROVED\n\n` +
-				`Group: ${groupName}\n` +
-				`Bot: ${global.GoatBot?.config?.nickName || "NZR Bot"}\n` +
-				`Owner: NZR\n\n` +
-				`Thank you for adding the bot. The group has been approved!`,
-				threadID
-			);
+            return api.sendMessage(
+                `🔗 GROUP INVITATION\n\nGroup: ${info.name}\n\n${invite}`,
+                tid
+            );
+        }
 
-			return message.reply(`✅ Successfully approved ${groupName}.`);
-		} catch (error) {
-			console.error("[PENDING APPROVE]", error);
-			return message.reply(
-				"⚠️ The group was approved in the local list, but the greeting could not be sent."
-			);
-		}
-	}
+        clearTimeout(global.approvalTimers[groupID]);
 
-	if (entries.length === 0) {
-		return message.reply("✅ There are no groups awaiting approval.");
-	}
+        if (action === "stay") {
+            if (!db.approved.includes(groupID)) {
+                db.approved.push(groupID);
+            }
 
-	const lines = await Promise.all(entries.map(async ([id, data], index) => {
-		let name = data.name || "Unknown Group";
+            delete db.pending[groupID];
+            saveDB(db);
 
-		try {
-			const info = await threadsData.get(id);
-			name = info?.threadName || name;
-		} catch (_) {}
+            return api.sendMessage(
+                `✅ GROUP APPROVED\n\nGroup: ${info.name}\nThe bot can now work in this group.`,
+                tid
+            );
+        }
 
-		return `${index + 1}. ${name}\n   ID: ${id}`;
-	}));
+        if (action === "leave") {
+            delete db.pending[groupID];
+            db.approved = db.approved.filter(id => id !== groupID);
+            saveDB(db);
 
-	return message.reply(
-		`╭─「 PENDING GROUPS 」\n` +
-		`│ Groups awaiting approval: ${entries.length}\n` +
-		`├────────────────\n` +
-		lines.map(line => `│ ${line}`).join("\n") +
-		`\n╰────────────────\n` +
-		`Approve: -pending approve <number>`
-	);
-},
+            await api.sendMessage(
+                `🚫 GROUP REJECTED\n\nGroup: ${info.name}\nThe bot is leaving.`,
+                tid
+            );
 
-onEvent: async function ({ event, api, threadsData }) {
-	if (!event || event.logMessageType !== "log:subscribe") return;
+            try {
+                await api.removeUserFromGroup(
+                    api.getCurrentUserID(),
+                    groupID
+                );
+            } catch (error) {
+                console.error(error);
+            }
+        }
+    },
 
-	const botID = String(global.GoatBot?.botID || "");
-	const added = event.logMessageData?.addedParticipants || [];
+    onEvent: async function ({ event, api }) {
+        if (event.logMessageType !== "log:subscribe") return;
 
-	if (!added.some(user => String(user.userFbId) === botID)) return;
+        const botID = String(api.getCurrentUserID());
+        const added = event.logMessageData?.addedParticipants || [];
 
-	const threadID = String(event.threadID);
+        if (!added.some(user => String(user.userFbId) === botID)) return;
 
-	try {
-		const info = await threadsData.get(threadID);
-		const data = {
-			name: info?.threadName || "Unknown Group",
-			threadID,
-			joinedAt: Date.now(),
-			expiresAt: Date.now() + APPROVAL_TIME
-		};
+        const tid = String(event.threadID);
 
-		pendingGroups.set(threadID, data);
-		await saveGroup(threadID, data);
+        if (tid === OFFICIAL_GC) return;
 
-		await api.sendMessage(
-			`⏳ APPROVAL REQUIRED\n\n` +
-			`This group has 30 seconds to be approved by a bot admin.\n` +
-			`Admins: use -pending to check requests, then -pending approve 1.\n\n` +
-			`If it is not approved within 30 seconds, the bot will leave.`,
-			threadID
-		);
+        const db = readDB();
 
-		if (timers.has(threadID)) clearTimeout(timers.get(threadID));
+        if (db.approved.includes(tid) || db.pending[tid]) return;
 
-		const timer = setTimeout(async () => {
-			if (!pendingGroups.has(threadID)) return;
+        let threadInfo = {};
 
-			pendingGroups.delete(threadID);
-			timers.delete(threadID);
+        try {
+            threadInfo = await api.getThreadInfo(tid);
+        } catch (error) {
+            console.error(error);
+        }
 
-			try {
-				await removeGroup(threadID);
-				await api.sendMessage(
-					"⌛ Approval time expired. The bot is leaving this group.",
-					threadID
-				);
-			} catch (_) {}
+        const name = threadInfo.threadName || "Unknown Group";
+        const invite = await getInviteLink(api, tid);
 
-			try {
-				await api.removeUserFromGroup(botID, threadID);
-			} catch (error) {
-				console.error("[PENDING LEAVE]", error);
-			}
-		}, APPROVAL_TIME);
+        db.pending[tid] = {
+            name,
+            addedBy: String(event.author || "Unknown"),
+            invite,
+            time: Date.now()
+        };
 
-		timers.set(threadID, timer);
-	} catch (error) {
-		console.error("[PENDING EVENT]", error);
-	}
-}
+        saveDB(db);
 
+        const number = Object.keys(db.pending).indexOf(tid) + 1;
+
+        await api.sendMessage(
+`╭────「 NZR BOT PROTECTION 」
+│
+│ ⚠️ NEW GROUP DETECTED
+│
+│ Group: ${name}
+│ TID: ${tid}
+│ Added by: ${event.author || "Unknown"}
+│
+│ 🔗 INVITATION:
+│ ${invite || "Unavailable"}
+│
+│ stay ${number} — APPROVE
+│ leave ${number} — REJECT
+│ join ${number} — GET GROUP LINK
+│
+│ ⏳ TIME LIMIT: 30 SECONDS
+╰────────────────`,
+            SUPPORT_GC
+        );
+
+        global.approvalTimers[tid] = setTimeout(async () => {
+            const latest = readDB();
+
+            if (!latest.pending[tid] ||
+                latest.approved.includes(tid)) return;
+
+            delete latest.pending[tid];
+            saveDB(latest);
+
+            await api.sendMessage(
+                `⌛ APPROVAL EXPIRED\n\nGroup: ${name}\nThe bot is leaving.`,
+                SUPPORT_GC
+            );
+
+            try {
+                await api.removeUserFromGroup(botID, tid);
+            } catch (error) {
+                console.error(error);
+            }
+        }, TIMEOUT);
+    }
 };
