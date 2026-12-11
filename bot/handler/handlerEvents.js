@@ -280,10 +280,13 @@ module.exports = function (api, threadModel, userModel, dashBoardModel, globalMo
 		let isUserCallCommand = false;
 		async function onStart() {
 			// —————————————— CHECK USE BOT —————————————— //
-			if (!body || !body.startsWith(prefix))
+			const hasPrefix = typeof body == "string" && body.startsWith(prefix);
+			const canUseNoPrefix = config.noPrefix === true && role === 2;
+			if (typeof body != "string" || (!hasPrefix && !canUseNoPrefix))
 				return;
 			const dateNow = Date.now();
-			const args = body.slice(prefix.length).trim().split(/ +/);
+			const commandPrefix = hasPrefix ? prefix : "";
+			const args = body.slice(commandPrefix.length).trim().split(/ +/);
 			// ————————————  CHECK HAS COMMAND ——————————— //
 			let commandName = args.shift().toLowerCase();
 			let command = GoatBot.commands.get(commandName) || GoatBot.commands.get(GoatBot.aliases.get(commandName));
@@ -311,7 +314,7 @@ module.exports = function (api, threadModel, userModel, dashBoardModel, globalMo
 					return body_.replace(new RegExp(`^${prefix_}(\\s+|)${commandName_}`, "i"), "").trim();
 				}
 				else {
-					return body.replace(new RegExp(`^${prefix}(\\s+|)${commandName}`, "i"), "").trim();
+					return body.replace(new RegExp(`^${commandPrefix}(\\s+|)${commandName}`, "i"), "").trim();
 				}
 			}
 			// —————  CHECK BANNED OR ONLY ADMIN BOX  ————— //
