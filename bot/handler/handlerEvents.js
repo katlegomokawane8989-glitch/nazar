@@ -34,6 +34,72 @@ function replaceShortcutInLang(text, prefix, commandName) {
 		.replace(/\{pn\}/g, `${prefix}${commandName}`);
 }
 
+function getLevenshteinDistance(a, b) {
+	const rows = Array.from({ length: b.length + 1 }, (_, index) => [index]);
+	for (let i = 0; i <= a.length; i++)
+		rows[0][i] = i;
+
+	for (let i = 1; i <= b.length; i++) {
+		for (let j = 1; j <= a.length; j++)
+			rows[i][j] = Math.min(
+				rows[i - 1][j] + 1,
+				rows[i][j - 1] + 1,
+				rows[i - 1][j - 1] + (a[j - 1] === b[i - 1] ? 0 : 1)
+			);
+	}
+	return rows[b.length][a.length];
+}
+
+function toItalicUnicode(text) {
+	const italic = "𝘈𝘉𝘊𝘋𝘌𝘍𝘎𝘏𝘐𝘑𝘒𝘓𝘔𝘕𝘖𝘗𝘘𝘙𝘚𝘛𝘜𝘝𝘞𝘟𝘠𝘡𝘢𝘣𝘤𝘥𝘦𝘧𝘨𝘩𝘪𝘫𝘬𝘭𝘮𝘯𝘰𝘱𝘲𝘳𝘴𝘵𝘶𝘷𝘸𝘹𝘺𝘻";
+	const lower = "abcdefghijklmnopqrstuvwxyz";
+	const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+	return String(text).replace(/[A-Za-z]/g, char => {
+		const index = upper.indexOf(char);
+		if (index !== -1)
+			return Array.from(italic).slice(0, 26)[index];
+		const lowerIndex = lower.indexOf(char);
+		return lowerIndex !== -1 ? Array.from(italic)[26 + lowerIndex] : char;
+	});
+}
+
+function getCommandSuggestions(GoatBot, typedName, aliasesData) {
+	if (!typedName || typedName.length < 2)
+		return [];
+
+	const candidates = new Map();
+	for (const [name, command] of GoatBot.commands) {
+		if (typeof name != "string" || !command?.config?.name)
+			continue;
+		candidates.set(name, command.config.name);
+	}
+	for (const [alias, commandName] of GoatBot.aliases)
+		if (typeof alias == "string" && typeof commandName == "string")
+			candidates.set(alias, commandName);
+	for (const [commandName, aliases] of Object.entries(aliasesData)) {
+		if (!Array.isArray(aliases))
+			continue;
+		for (const alias of aliases)
+			if (typeof alias == "string")
+				candidates.set(alias, commandName);
+	}
+
+	const threshold = typedName.length <= 3 ? 1 : 2;
+	return [...candidates.entries()]
+		.map(([typedAlias, canonicalName]) => ({
+			name: canonicalName,
+			distance: getLevenshteinDistance(typedName, typedAlias)
+		}))
+		.filter(({ name, distance }) => {
+			if (distance <= threshold)
+				return true;
+			return typedName.length >= 3 && name.toLowerCase().startsWith(typedName);
+		})
+		.sort((a, b) => a.distance - b.distance || a.name.localeCompare(b.name))
+		.filter((item, index, array) => array.findIndex(entry => entry.name === item.name) === index)
+		.slice(0, 3);
+}
+
 function getRoleConfig(utils, command, isGroup, threadData, commandName) {
 	let roleConfig;
 	if (utils.isNumber(command.config.role)) {
@@ -147,7 +213,8 @@ module.exports = function (api, threadModel, userModel, dashBoardModel, globalMo
 		const { autoRefreshThreadInfoFirstTime } = config.database;
 		let { hideNotiMessage = {} } = config;
 
-		const { body, messageID, threadID, isGroup } = event;
+		let { body } = event;
+		const { messageID, threadID, isGroup } = event;
 
 		// Check if has threadID
 		if (!threadID)
@@ -250,15 +317,43 @@ module.exports = function (api, threadModel, userModel, dashBoardModel, globalMo
 			// —————  CHECK BANNED OR ONLY ADMIN BOX  ————— //
 			if (isBannedOrOnlyAdmin(userData, threadData, senderID, threadID, isGroup, commandName, message, langCode))
 				return;
-			if (!command)
-				if (!hideNotiMessage.commandNotFound)
-					return await message.reply(
-						commandName ?
-							utils.getText({ lang: langCode, head: "handlerEvents" }, "commandNotFound", commandName, prefix) :
-							utils.getText({ lang: langCode, head: "handlerEvents" }, "commandNotFound2", prefix)
-					);
-				else
+			if (!command) {
+				if (hideNotiMessage.commandNotFound)
 					return true;
+
+				const suggestions = getCommandSuggestions(GoatBot, commandName, threadData.data.aliases || {});
+				if (suggestions.length) {
+					const suggestionNames = suggestions.map(({ name }) => name);
+					let suggestionText;
+					if (suggestions.length === 1) {
+						suggestionText = `${toItalicUnicode(
+							utils.getText({ lang: langCode, head: "handlerEvents" }, "commandSuggestion", `${prefix}${suggestions[0].name}`)
+						)}\n${toItalicUnicode("Reply with 1 or yes to use it.")}`;
+					}
+					else {
+						const choices = suggestions.map(({ name }, index) => `${index + 1}. ${prefix}${name}`).join("\n");
+						suggestionText = `${toItalicUnicode("Did you mean one of these commands?")}\n${toItalicUnicode(choices)}\n${toItalicUnicode("Reply with a number or type the command name.")}`;
+					}
+
+					return await message.reply(suggestionText, (err, info) => {
+						if (err || !info?.messageID)
+							return;
+						GoatBot.onReply.set(info.messageID, {
+							commandName: "__commandSuggestion",
+							messageID: info.messageID,
+							author: senderID,
+							suggestions: suggestionNames,
+							args
+						});
+					});
+				}
+
+				return await message.reply(toItalicUnicode(
+					commandName ?
+						utils.getText({ lang: langCode, head: "handlerEvents" }, "commandNotFound", commandName, prefix) :
+						utils.getText({ lang: langCode, head: "handlerEvents" }, "commandNotFound2", prefix)
+				));
+			}
 			// ————————————— CHECK PERMISSION ———————————— //
 			const roleConfig = getRoleConfig(utils, command, isGroup, threadData, commandName);
 			const needRole = roleConfig.onStart;
@@ -503,6 +598,31 @@ module.exports = function (api, threadModel, userModel, dashBoardModel, globalMo
 			if (!Reply)
 				return;
 			Reply.delete = () => onReply.delete(messageID);
+			if (Reply.commandName == "__commandSuggestion") {
+				if (Reply.author && Reply.author != senderID)
+					return;
+
+				const choice = String(event.body || "").trim();
+				const choiceNumber = Number.parseInt(choice, 10);
+				let selectedName;
+				if (/^(?:1|yes)$/i.test(choice) && Reply.suggestions.length === 1)
+					selectedName = Reply.suggestions[0];
+				else if (choiceNumber >= 1 && choiceNumber <= Reply.suggestions.length)
+					selectedName = Reply.suggestions[choiceNumber - 1];
+				else {
+					const typedName = (choice.startsWith(prefix) ? choice.slice(prefix.length) : choice).trim().toLowerCase();
+					selectedName = Reply.suggestions.find(name => name.toLowerCase() === typedName);
+				}
+
+				if (!selectedName) {
+					return await message.reply(toItalicUnicode("Please reply with a valid number or command name."));
+				}
+
+				onReply.delete(Reply.messageID);
+				body = `${prefix}${selectedName}${Reply.args?.length ? ` ${Reply.args.join(" ")}` : ""}`;
+				event.body = body;
+				return await onStart();
+			}
 			const commandName = Reply.commandName;
 			if (!commandName) {
 				message.reply(utils.getText({ lang: langCode, head: "handlerEvents" }, "cannotFindCommandName"));
