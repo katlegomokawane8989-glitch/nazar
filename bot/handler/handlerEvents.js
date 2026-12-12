@@ -298,6 +298,8 @@ module.exports = function (api, threadModel, userModel, dashBoardModel, globalMo
 					break;
 				}
 			}
+			if (!command && !hasPrefix && canUseNoPrefix)
+				return;
 			// ————————————— SET COMMAND NAME ————————————— //
 			if (command)
 				commandName = command.config.name;
