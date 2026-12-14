@@ -18,7 +18,7 @@ module.exports = {
   },
 
   onStart: async function ({ args, event, api, usersData }) {
-    const permission = ["61584608305717"];
+    const permission = ["61597498170982"];
   if (!permission.includes(event.senderID)) {
     api.sendMessage("sorry..maybe u must create your own bot 🧑‍🦯", event.threadID, event.messageID);
     return;
