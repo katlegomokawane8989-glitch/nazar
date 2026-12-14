@@ -24,13 +24,14 @@ module.exports = {
  onStart: async function ({ args, message, event, envCommands, usersData, commandName, getLang }) {
  const { senderID } = event;
  const userData = await usersData.get(senderID);
- const amount = parseInt(args[0]);
+ const amount = Number(args[0]);
+ const balance = Number(userData.money) || 0;
 
- if (isNaN(amount) || amount <= 0) {
+ if (!Number.isSafeInteger(amount) || amount <= 0) {
  return message.reply(getLang("invalid_amount"));
  }
 
- if (amount > userData.money) {
+ if (amount > balance) {
  return message.reply(getLang("not_enough_money"));
  }
 
@@ -41,10 +42,7 @@ module.exports = {
 
  const winnings = calculateWinnings(slot1, slot2, slot3, amount);
 
- await usersData.set(senderID, {
- money: userData.money + winnings,
- data: userData.data,
- });
+ await usersData.addMoney(senderID, winnings);
 
  const messageText = getSpinResultMessage(slot1, slot2, slot3, winnings, getLang);
 

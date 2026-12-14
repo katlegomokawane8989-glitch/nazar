@@ -1,11 +1,10 @@
 const axios = require("axios");
-const { getTime } = global.utils;
 const title = "🏦 | NZR𝄞𝗕𝗮𝗻𝗸 v3.0";
 const API_BASE = "https://shizubank.vercel.app";
 
 async function request(endpoint, options = {}) {
 const response = await axios({
-url: "${API_BASE}${endpoint}",
+url: `${API_BASE}${endpoint}`,
 method: options.method || "GET",
 data: options.body,
 timeout: 20000,
